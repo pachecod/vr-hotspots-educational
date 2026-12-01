@@ -49,6 +49,12 @@
     };
   }
 
+  /** Hosted QR images drawn with the story's address underneath, so similar codes are easy to tell apart. */
+  function labeledQrUrl(qrUrl) {
+    if (!qrUrl || !/\/hosted\/[^/]+\/qr\.png$/i.test(qrUrl)) return qrUrl;
+    return `${qrUrl}?label=1`;
+  }
+
   function renderProjectCard(project, projectIndex) {
     const metaParts = [];
     if (project.studentName) metaParts.push(project.studentName);
@@ -56,11 +62,12 @@
     if (date) metaParts.push(`Updated ${date}`);
     const tourUrl =
       project.tourUrl || (project.hostedPath ? `/hosted/${project.hostedPath}/index.html` : '#');
-    const qrUrl =
+    const qrUrl = labeledQrUrl(
       project.qrUrl ||
-      (project.hostedPath
-        ? `/hosted/${project.hostedPath}/qr.png`
-        : tourUrl.replace(/index\.html(\?.*)?$/i, 'qr.png'));
+        (project.hostedPath
+          ? `/hosted/${project.hostedPath}/qr.png`
+          : tourUrl.replace(/index\.html(\?.*)?$/i, 'qr.png'))
+    );
     return `
       <article class="hosted-project-card">
         <h2>${escapeHtml(project.title || 'Untitled project')}</h2>
@@ -75,8 +82,7 @@
             <img
               src="${escapeHtml(qrUrl)}"
               alt="QR code to open ${escapeHtml(project.title || 'this project')} on your phone"
-              width="120"
-              height="120"
+              width="140"
               loading="lazy"
             />
             <p class="hosted-project-qr-hint">Scan to open on your phone</p>
@@ -191,11 +197,12 @@
         const tourUrl =
           project.tourUrl ||
           (project.hostedPath ? `/hosted/${project.hostedPath}/index.html` : '');
-        const qrUrl =
+        const qrUrl = labeledQrUrl(
           project.qrUrl ||
-          (project.hostedPath
-            ? `/hosted/${project.hostedPath}/qr.png`
-            : tourUrl.replace(/index\.html(\?.*)?$/i, 'qr.png'));
+            (project.hostedPath
+              ? `/hosted/${project.hostedPath}/qr.png`
+              : tourUrl.replace(/index\.html(\?.*)?$/i, 'qr.png'))
+        );
         if (!qrUrl) return;
         showQrFullscreen({
           title: project.title || 'Hosted project',

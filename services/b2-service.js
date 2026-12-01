@@ -114,6 +114,46 @@ class B2Service {
     }
   }
 
+  /** B2 asks clients to retry uploads that fail with 408/429/5xx or a dropped connection, using a new upload URL. */
+  _isRetryableUploadError(err) {
+    const status = err && err.response && err.response.status;
+    if ([408, 429, 500, 502, 503, 504].includes(status)) return true;
+    return ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNABORTED', 'EAI_AGAIN', 'ENOTFOUND'].includes(err && err.code);
+  }
+
+  /** B2's own error code and message (e.g. "503 service_unavailable: ...") instead of axios's generic text. */
+  _describeB2Error(err) {
+    const res = err && err.response;
+    const data = res && res.data;
+    if (data && typeof data === 'object' && (data.code || data.message)) {
+      return `${res.status || ''} ${data.code || ''}: ${data.message || ''}`.trim();
+    }
+    return (err && err.message) || String(err);
+  }
+
+  /**
+   * Run one upload (getUploadUrl + uploadFile, inside `attemptUpload`) with B2's recommended retry:
+   * a fresh upload URL each time and a growing wait. `attemptUpload` must open its own file stream.
+   */
+  async _uploadWithRetry(remotePath, attemptUpload, { maxAttempts = 5 } = {}) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await attemptUpload();
+      } catch (err) {
+        if (attempt >= maxAttempts || !this._isRetryableUploadError(err)) {
+          const wrapped = new Error(`Upload of ${remotePath} failed: ${this._describeB2Error(err)}`);
+          wrapped.cause = err;
+          throw wrapped;
+        }
+        const waitMs = Math.min(16000, 1000 * 2 ** (attempt - 1));
+        console.warn(
+          `⚠️ B2 upload of ${remotePath} failed (${this._describeB2Error(err)}); retrying in ${waitMs}ms (attempt ${attempt + 1} of ${maxAttempts})`
+        );
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
+  }
+
   async _withReauthRetry(actionName, fn) {
     try {
       return await fn();
@@ -199,28 +239,29 @@ class B2Service {
     try {
       const stat = fs.statSync(localPath);
       const fileSize = stat.size;
-      const fileStream = fs.createReadStream(localPath);
-      const uploadUrlResponse = await this._withReauthRetry('getUploadUrl', async () =>
-        this.b2.getUploadUrl({
-          bucketId: this.bucketId,
-        })
-      );
-
-      const uploadResponse = await this._withReauthRetry('uploadFile', async () =>
-        this.b2.uploadFile({
-          uploadUrl: uploadUrlResponse.data.uploadUrl,
-          uploadAuthToken: uploadUrlResponse.data.authorizationToken,
-          fileName: remotePath,
-          data: fileStream,
-          contentLength: fileSize,
-          hash: 'do_not_verify',
-          mime: contentType,
-          axios: {
-            maxBodyLength: Infinity,
-            maxContentLength: Infinity,
-          },
-        })
-      );
+      const uploadResponse = await this._uploadWithRetry(remotePath, async () => {
+        const uploadUrlResponse = await this._withReauthRetry('getUploadUrl', async () =>
+          this.b2.getUploadUrl({
+            bucketId: this.bucketId,
+          })
+        );
+        return this._withReauthRetry('uploadFile', async () =>
+          this.b2.uploadFile({
+            uploadUrl: uploadUrlResponse.data.uploadUrl,
+            uploadAuthToken: uploadUrlResponse.data.authorizationToken,
+            fileName: remotePath,
+            // A new stream per attempt: a retried request can't resend one that was already read.
+            data: fs.createReadStream(localPath),
+            contentLength: fileSize,
+            hash: 'do_not_verify',
+            mime: contentType,
+            axios: {
+              maxBodyLength: Infinity,
+              maxContentLength: Infinity,
+            },
+          })
+        );
+      });
 
       console.log(`✅ Uploaded to B2: ${remotePath}`);
       console.log(`   File ID: ${uploadResponse.data.fileId}`);
@@ -743,26 +784,27 @@ class B2Service {
 
     const stat = fs.statSync(localPath);
     const fileSize = stat.size;
-    const fileStream = fs.createReadStream(localPath);
-    const uploadUrlResponse = await this._withReauthRetry('getUploadUrl', async () =>
-      this.b2.getUploadUrl({ bucketId })
-    );
-
-    const uploadResponse = await this._withReauthRetry('uploadFile', async () =>
-      this.b2.uploadFile({
-        uploadUrl: uploadUrlResponse.data.uploadUrl,
-        uploadAuthToken: uploadUrlResponse.data.authorizationToken,
-        fileName: remotePath,
-        data: fileStream,
-        contentLength: fileSize,
-        hash: 'do_not_verify',
-        mime: contentType,
-        axios: {
-          maxBodyLength: Infinity,
-          maxContentLength: Infinity,
-        },
-      })
-    );
+    const uploadResponse = await this._uploadWithRetry(remotePath, async () => {
+      const uploadUrlResponse = await this._withReauthRetry('getUploadUrl', async () =>
+        this.b2.getUploadUrl({ bucketId })
+      );
+      return this._withReauthRetry('uploadFile', async () =>
+        this.b2.uploadFile({
+          uploadUrl: uploadUrlResponse.data.uploadUrl,
+          uploadAuthToken: uploadUrlResponse.data.authorizationToken,
+          fileName: remotePath,
+          // A new stream per attempt: a retried request can't resend one that was already read.
+          data: fs.createReadStream(localPath),
+          contentLength: fileSize,
+          hash: 'do_not_verify',
+          mime: contentType,
+          axios: {
+            maxBodyLength: Infinity,
+            maxContentLength: Infinity,
+          },
+        })
+      );
+    });
 
     console.log(`✅ Uploaded to B2 (${bucketId}): ${remotePath}`);
     return uploadResponse.data;

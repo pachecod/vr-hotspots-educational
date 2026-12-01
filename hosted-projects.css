@@ -210,6 +210,8 @@ body {
 
 .hosted-project-qr img {
   display: inline-block;
+  height: auto;
+  image-rendering: pixelated;
   border-radius: 6px;
   background: #fff;
   padding: 6px;
@@ -273,7 +275,8 @@ body.hosted-qr-fullscreen-open {
 
 .hosted-project-qr-fullscreen-image {
   width: min(80vw, 320px);
-  height: min(80vw, 320px);
+  height: auto;
+  image-rendering: pixelated;
   max-width: 100%;
   border-radius: 10px;
   background: #fff;

@@ -77,20 +77,14 @@
             : ''
         }
         ${
+          // QR codes open one at a time, full screen, so a phone can't pick up a neighbor's code.
           qrUrl
             ? `<div class="hosted-project-qr">
-            <img
-              src="${escapeHtml(qrUrl)}"
-              alt="QR code to open ${escapeHtml(project.title || 'this project')} on your phone"
-              width="140"
-              loading="lazy"
-            />
-            <p class="hosted-project-qr-hint">Scan to open on your phone</p>
             <button
               type="button"
               class="hosted-projects-btn hosted-projects-btn-secondary hosted-project-qr-fullscreen-btn"
               data-project-index="${projectIndex}"
-            >Open QR full screen</button>
+            >Show QR code</button>
           </div>`
             : ''
         }
@@ -206,6 +200,7 @@
         if (!qrUrl) return;
         showQrFullscreen({
           title: project.title || 'Hosted project',
+          subtitle: project.studentName || '',
           qrUrl,
         });
       });
@@ -404,7 +399,7 @@
     });
   }
 
-  function showQrFullscreen({ title, qrUrl }) {
+  function showQrFullscreen({ title, subtitle, qrUrl }) {
     let overlay = document.getElementById('hosted-project-qr-fullscreen');
     if (!overlay) {
       overlay = document.createElement('div');
@@ -417,6 +412,7 @@
       <div class="hosted-project-qr-fullscreen-panel" role="dialog" aria-modal="true" aria-labelledby="hosted-qr-fullscreen-title">
         <div class="hosted-projects-brand">WebXRIDE</div>
         <h2 id="hosted-qr-fullscreen-title">${escapeHtml(title || 'Hosted project')}</h2>
+        ${subtitle ? `<p class="hosted-project-qr-fullscreen-student">${escapeHtml(subtitle)}</p>` : ''}
         <p class="hosted-project-qr-fullscreen-lead">Scan this code to open the tour on your phone.</p>
         <img
           class="hosted-project-qr-fullscreen-image"
@@ -431,10 +427,15 @@
     overlay.classList.add('visible');
     document.body.classList.add('hosted-qr-fullscreen-open');
 
+    const onKey = (e) => {
+      if (e.key === 'Escape') close();
+    };
     const close = () => {
       overlay.classList.remove('visible');
       document.body.classList.remove('hosted-qr-fullscreen-open');
+      document.removeEventListener('keydown', onKey);
     };
+    document.addEventListener('keydown', onKey);
 
     overlay.querySelector('#hosted-qr-fullscreen-back')?.addEventListener('click', close, { once: true });
     overlay.onclick = (e) => {

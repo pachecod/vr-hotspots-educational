@@ -22,7 +22,8 @@
   const HOSTED_GALLERY_PRIVACY_NOTE =
     'Anyone who can open this page with the classroom password can view the featured hosted projects listed here.';
 
-  const PAGE_SIZE = 12;
+  // QR codes open one at a time now, so cards are light: show up to 100 before paging.
+  const PAGE_SIZE = 100;
 
   let galleryState = null;
 

@@ -107,6 +107,39 @@ let hostProgressTimer = null;
 let hostProgressStageIndex = 0;
 let hostProgressValue = 0;
 
+/**
+ * Hosting runs on the server as a background job; follow its real progress until it finishes.
+ * Resolves to { success, ...result } or { success: false, message }.
+ */
+async function waitForHostJob(jobId) {
+  const deadline = Date.now() + 20 * 60 * 1000;
+  let misses = 0;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    let data;
+    try {
+      const res = await adminFetch(`/admin/host-jobs/${encodeURIComponent(jobId)}`);
+      data = await res.json();
+      if (res.status === 404) return { success: false, message: data.message || 'Hosting job not found.' };
+    } catch (err) {
+      // A brief blip (or the server restarting) — keep trying for a little while.
+      if (++misses >= 10) return { success: false, message: 'Lost contact with the server while hosting. Please try again.' };
+      continue;
+    }
+    misses = 0;
+    const job = data && data.job;
+    if (!job) continue;
+    if (hostProgressTimer) {
+      clearInterval(hostProgressTimer);
+      hostProgressTimer = null;
+    }
+    if (job.status === 'done') return { success: true, ...(job.result || {}) };
+    if (job.status === 'error') return { success: false, message: `Hosting failed: ${job.error}` };
+    setHostProgressUi(Math.max(2, Math.min(99, job.percent || 0)), job.step || 'Working…');
+  }
+  return { success: false, message: 'Hosting is taking unusually long. Check Hosted Pages in a few minutes.' };
+}
+
 function setHostProgressUi(percent, statusText) {
   const bar = document.getElementById('host-progress-bar');
   const status = document.getElementById('host-progress-status');
@@ -893,7 +926,8 @@ async function hostVersion(versionId, projectName, options = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ urlPath }),
     });
-    const result = await response.json();
+    let result = await response.json();
+    if (result.success && result.jobId) result = await waitForHostJob(result.jobId);
     if (result.success) {
       await finishHostProgress(true);
       showHostSuccess(result);

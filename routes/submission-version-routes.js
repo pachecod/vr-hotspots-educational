@@ -178,19 +178,28 @@ async function listHostedAssignableProjects() {
 
 function registerSubmissionVersionRoutes(app, { upload, assertValidZipFile, extractZipToDirSafe }) {
   /** Publish a version's ZIP at /hosted/<urlPath>/ (replacing any files already there). */
-  async function hostVersionAtPath(version, urlPath) {
+  async function hostVersionAtPath(version, urlPath, { onStep } = {}) {
+    const step = (label, percent) => {
+      if (typeof onStep === 'function') onStep(label, percent);
+    };
     let tempPath = null;
     let tempExtractDir = null;
     try {
+      step('Downloading the project…', 8);
       tempPath = path.join('temp-uploads', `host_${Date.now()}_${version.fileName}`);
       tempExtractDir = path.join('temp-uploads', `host_extract_${Date.now()}_${urlPath}`);
       await b2Service.downloadFile(version.b2Path, tempPath);
       assertValidZipFile(tempPath);
       fs.mkdirSync(tempExtractDir, { recursive: true });
+      step('Unpacking the project…', 22);
       await extractZipToDirSafe(tempPath, tempExtractDir);
       // Admin hosting: copy any student asset files the project links to into the hosted copy.
       await localizeStudentAssetsInDir(tempExtractDir, { canUseStudent: () => true });
-      await uploadHostedDirectory(tempExtractDir, urlPath);
+      await uploadHostedDirectory(tempExtractDir, urlPath, {
+        onProgress: (done, total) =>
+          step(`Uploading files (${done} of ${total})…`, 30 + Math.round((60 * done) / Math.max(1, total))),
+      });
+      step('Finishing…', 94);
       const urls = await resolveHostedProjectUrlsAsync(urlPath);
       await projectVersionsDb.updateVersionHosting(version.id, {
         hostedPath: urlPath,
@@ -956,17 +965,51 @@ function registerSubmissionVersionRoutes(app, { upload, assertValidZipFile, extr
     }
   });
 
+  // Hosting runs as a background job: the request returns at once with a job id and the admin page
+  // polls for progress, so a long upload can't time out the request and failures report their real
+  // error. Jobs live in memory (one server instance); a restart loses them, and the page says so.
+  const hostJobs = new Map();
+  const pruneHostJobs = () => {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const [id, job] of hostJobs) if (job.updatedAt < cutoff) hostJobs.delete(id);
+  };
+
   app.post('/admin/host-version/:versionId', async (req, res) => {
     const { urlPath } = req.body || {};
     if (!urlPath || !/^[a-zA-Z0-9_-]+$/.test(urlPath)) {
       return res.status(400).json({ error: 'Invalid urlPath' });
     }
+    let version;
     try {
-      const version = await projectVersionsDb.getVersionById(req.params.versionId);
-      if (!version) {
-        return res.status(404).json({ success: false, message: 'Version not found' });
-      }
-      const urls = await hostVersionAtPath(version, urlPath);
+      version = await projectVersionsDb.getVersionById(req.params.versionId);
+    } catch (err) {
+      return res.status(500).json({ success: false, message: err.message });
+    }
+    if (!version) {
+      return res.status(404).json({ success: false, message: 'Version not found' });
+    }
+    pruneHostJobs();
+    const job = {
+      id: crypto.randomUUID(),
+      status: 'running',
+      step: 'Starting…',
+      percent: 2,
+      versionId: version.id,
+      urlPath,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    hostJobs.set(job.id, job);
+    res.status(202).json({ success: true, jobId: job.id });
+
+    try {
+      const urls = await hostVersionAtPath(version, urlPath, {
+        onStep: (step, percent) => {
+          job.step = step;
+          job.percent = percent;
+          job.updatedAt = Date.now();
+        },
+      });
       let featureMoved = false;
       try {
         await takeOverHostedAddress(version, urlPath);
@@ -974,16 +1017,28 @@ function registerSubmissionVersionRoutes(app, { upload, assertValidZipFile, extr
       } catch (err) {
         console.warn('Hosted List feature move failed:', err.message);
       }
-      return res.json({
-        success: true,
-        hostedUrl: urls.tourUrl,
-        tourUrl: urls.tourUrl,
-        flatPageUrl: urls.flatPageUrl,
-        featureMoved,
+      Object.assign(job, {
+        status: 'done',
+        step: 'Hosting complete.',
+        percent: 100,
+        result: { hostedUrl: urls.tourUrl, tourUrl: urls.tourUrl, flatPageUrl: urls.flatPageUrl, featureMoved },
+        updatedAt: Date.now(),
       });
     } catch (err) {
-      return res.status(500).json({ success: false, message: err.message });
+      console.error(`Hosting version ${version.id} at /hosted/${urlPath} failed:`, err);
+      Object.assign(job, { status: 'error', error: err.message || String(err), updatedAt: Date.now() });
     }
+  });
+
+  app.get('/admin/host-jobs/:jobId', (req, res) => {
+    const job = hostJobs.get(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        message: 'This hosting job is no longer available. The server may have restarted; please try again.',
+      });
+    }
+    return res.json({ success: true, job });
   });
 
   app.post('/admin/unhost-version/:versionId', async (req, res) => {
